@@ -1,0 +1,65 @@
+========================================================================
+             HCP CRM INTERACTION REP-AGENT: PROJECT DESCRIPTION
+========================================================================
+
+------------------------------------------------------------------------
+1. FOR THE USER: FIELD REPRESENTATIVE GUIDE
+------------------------------------------------------------------------
+"Spend less time on data entry, and more time building relationships."
+
+As a pharmaceutical field representative, your day is busy, and manually 
+filling out long CRM forms after every doctor visit is exhausting. This 
+AI-First CRM is designed to fit your workflow perfectly:
+
+KEY FEATURES FOR YOU:
+* Log Visits via Chat: After leaving a clinic, simply type or dictate 
+  what happened in plain English (e.g., "Met Dr. Smith, discussed Nexium, 
+  left 3 samples. Sentiment positive. Email study details next week"). 
+  The AI handles the entity extraction, resolves the doctor's name, 
+  and logs the details automatically.
+* No-Fuss Edits: Need to update a visit entry? Simply type the change 
+  naturally (e.g., "Change sentiment to Neutral and add pediatric 
+  brochures to next steps"). The agent applies the update directly.
+* Pre-Visit Briefing: Before walking into a clinic, ask the agent to 
+  summarize a doctor's history. You will instantly get a strategic 
+  brief on sentiment trends, past products discussed, and outstanding 
+  tasks so you are fully prepared.
+* Structured Input Option: If you prefer traditional forms, switch to 
+  the "Structured Log Form" tab for drop-downs, date selectors, and 
+  checklist inputs.
+
+
+------------------------------------------------------------------------
+2. FOR THE CLIENT: EXECUTIVE & STAKEHOLDER SUMMARY
+------------------------------------------------------------------------
+"Enhance CRM data quality, drive sales team efficiency, and maintain strict compliance."
+
+Traditional CRMs suffer from low adoption rates and poor data quality 
+because reps find manual logging tedious. This AI-First HCP CRM module 
+solves these challenges by combining the flexibility of conversational 
+AI with the structure and governance of enterprise databases.
+
+BUSINESS & TECHNICAL VALUE:
+* High Rep Adoption & Data Accuracy: By allowing representatives to 
+  log interactions in unstructured natural language, you capture richer 
+  discussion details that traditional forms miss, while automated 
+  entity extraction ensures data remains clean.
+* Automatic Name Resolution: Advanced fuzzy matching identifies the 
+  correct HCP record from the database, preventing duplicate entry 
+  creation. In case of ambiguous matches, the system prompts the 
+  user with candidates rather than guessing.
+* Strict Compliance & Audit Trails: Every interaction edit triggered 
+  by natural language generates a line-by-line audit record 
+  (old_value vs new_value) in the Database. This creates a tamper-proof 
+  trail for legal, regulatory, and safety reviews.
+* System Guardrails: Built-in validation guardrails block unauthorized 
+  commands (e.g., database injections or deletion requests), and 
+  execution loop guards protect API usage.
+* Robust Enterprise Stack: 
+  - Frontend: React + TypeScript + Redux Toolkit for state synchronization.
+  - Backend: Python FastAPI with a high-performance LangGraph agent flow.
+  - LLM Engine: Groq API powered by gemma2-9b-it or llama-3.3-70b-versatile 
+    for high-throughput, low-latency processing.
+  - Database: PostgreSQL with a local SQLite fallback, fully migration-managed 
+    via SQLAlchemy & Alembic.
+========================================================================

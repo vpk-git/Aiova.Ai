@@ -1,0 +1,31 @@
+# Python / Backend
+backend/.venv/
+backend/__pycache__/
+backend/app/__pycache__/
+*.db
+backend/*.log
+backend/.pytest_cache/
+.pytest_cache/
+__pycache__/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/*.local
+
+# OS / IDE / Logs
+.vscode/
+.idea/
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.log
+.gemini/
+
+# Environment variables
+.env
+backend/.env
