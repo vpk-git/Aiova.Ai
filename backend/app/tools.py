@@ -27,6 +27,95 @@ def get_llm():
         except Exception as e:
             logger.warning(f"Failed to initialize ChatGroq: {e}. Falling back to rule-based mock model.")
     return None
+def clean_hcp_name(name: str) -> str:
+    if not name:
+        return ""
+    n = name.strip()
+    prefixes = ["dr.", "dr ", "mr.", "mr ", "ms.", "ms ", "prof.", "prof "]
+    for p in prefixes:
+        if n.lower().startswith(p):
+            n = n[len(p):].strip()
+            break
+    suffixes = [", md", ", m.d.", " md", " m.d."]
+    for s in suffixes:
+        if n.lower().endswith(s):
+            n = n[:-len(s)].strip()
+            break
+    return n
+
+# Tool 0: Create HCP Tool
+def create_hcp_tool(
+    name: str,
+    specialty: Optional[str] = None,
+    institution: Optional[str] = None,
+    city: Optional[str] = None,
+    email: Optional[str] = None,
+    phone: Optional[str] = None
+) -> Dict[str, Any]:
+    """Creates a new Healthcare Professional (HCP) record in the database."""
+    db: Session = SessionLocal()
+    try:
+        cleaned_name = clean_hcp_name(name)
+        if not cleaned_name:
+            return {"status": "error", "message": "HCP name cannot be empty."}
+
+        # Check for exact name duplicate (case-insensitive)
+        existing = db.query(HCP).filter(HCP.name.ilike(cleaned_name)).first()
+        if existing:
+            return {
+                "status": "exists",
+                "message": f"An HCP named '{existing.name}' already exists (ID: {existing.id}).",
+                "hcp_profile": {
+                    "id": existing.id,
+                    "name": existing.name,
+                    "specialty": existing.specialty,
+                    "institution": existing.institution,
+                    "city": existing.city,
+                    "email": existing.email,
+                    "phone": existing.phone
+                }
+            }
+
+        # Check for email duplicate
+        if email:
+            existing_email = db.query(HCP).filter(HCP.email == email).first()
+            if existing_email:
+                return {
+                    "status": "error",
+                    "message": f"An HCP with email '{email}' already exists (ID: {existing_email.id})."
+                }
+
+        hcp = HCP(
+            name=cleaned_name,
+            specialty=specialty,
+            institution=institution,
+            city=city,
+            email=email,
+            phone=phone
+        )
+        db.add(hcp)
+        db.commit()
+        db.refresh(hcp)
+        logger.info(f"Created new HCP: {hcp.name} (ID: {hcp.id})")
+        return {
+            "status": "success",
+            "message": f"New HCP profile created for {hcp.name} (ID: {hcp.id}).",
+            "hcp_profile": {
+                "id": hcp.id,
+                "name": hcp.name,
+                "specialty": hcp.specialty,
+                "institution": hcp.institution,
+                "city": hcp.city,
+                "email": hcp.email,
+                "phone": hcp.phone
+            }
+        }
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error in create_hcp_tool: {e}")
+        return {"status": "error", "message": f"Failed to create HCP: {str(e)}"}
+    finally:
+        db.close()
 
 # Tool 1: Log Interaction Tool
 def log_interaction_tool(
@@ -44,25 +133,40 @@ def log_interaction_tool(
     """Resolves HCP name (fuzzy matches) and creates a new interaction log."""
     db: Session = SessionLocal()
     try:
-        # 1. Fuzzy match HCP name (case-insensitive query)
-        matches = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).all()
-        
+        # 1. Resolve HCP name: try exact match first, then partial
+        cleaned_name = clean_hcp_name(hcp_name)
+        # Exact match (case-insensitive)
+        exact = db.query(HCP).filter(HCP.name.ilike(cleaned_name)).all()
+        if exact:
+            matches = exact
+        else:
+            # Partial fallback — only use if each word is at least 3 chars
+            words = [w for w in cleaned_name.split() if len(w) >= 3]
+            if words:
+                from sqlalchemy import and_
+                query = db.query(HCP)
+                for word in words:
+                    query = query.filter(HCP.name.ilike(f"%{word}%"))
+                matches = query.all()
+            else:
+                matches = []
+
         if not matches:
             return {
                 "status": "ambiguous",
-                "message": f"No HCP found matching '{hcp_name}'.",
+                "message": f"No HCP found matching '{cleaned_name}'.",
                 "action_required": "create_hcp",
-                "suggested_hcp_name": hcp_name
+                "suggested_hcp_name": cleaned_name
             }
-        
+
         if len(matches) > 1:
             return {
                 "status": "ambiguous",
-                "message": f"Multiple matches found for '{hcp_name}'. Please select the correct HCP.",
+                "message": f"Multiple matches found for '{cleaned_name}'. Please select the correct HCP.",
                 "action_required": "resolve_hcp",
                 "matches": [{"id": h.id, "name": h.name, "specialty": h.specialty, "institution": h.institution} for h in matches]
             }
-        
+
         hcp = matches[0]
         
         # 2. Parse follow_up_date
@@ -259,13 +363,28 @@ def get_hcp_profile_tool(
         if hcp_id:
             hcp = db.query(HCP).filter(HCP.id == hcp_id).first()
         elif hcp_name:
-            matches = db.query(HCP).filter(HCP.name.ilike(f"%{hcp_name}%")).all()
+            cleaned_name = clean_hcp_name(hcp_name)
+            # Try exact match first
+            exact = db.query(HCP).filter(HCP.name.ilike(cleaned_name)).all()
+            if exact:
+                matches = exact
+            else:
+                # Partial fallback — only use meaningful words (3+ chars)
+                words = [w for w in cleaned_name.split() if len(w) >= 3]
+                if words:
+                    from sqlalchemy import and_
+                    query = db.query(HCP)
+                    for word in words:
+                        query = query.filter(HCP.name.ilike(f"%{word}%"))
+                    matches = query.all()
+                else:
+                    matches = []
             if len(matches) == 1:
                 hcp = matches[0]
             elif len(matches) > 1:
                 return {
                     "status": "ambiguous",
-                    "message": f"Multiple HCP matches found for name '{hcp_name}'",
+                    "message": f"Multiple HCP matches found for name '{cleaned_name}'",
                     "matches": [{"id": h.id, "name": h.name} for h in matches]
                 }
         

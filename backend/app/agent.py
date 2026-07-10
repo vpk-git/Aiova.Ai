@@ -11,6 +11,8 @@ from langchain_groq import ChatGroq
 from backend.app.state import AgentState
 from backend.app.tools import (
     get_llm,
+    clean_hcp_name,
+    create_hcp_tool,
     log_interaction_tool,
     edit_interaction_tool,
     get_hcp_profile_tool,
@@ -28,19 +30,19 @@ def log_interaction(
     interaction_type: str,
     products_discussed: List[str],
     samples_dropped: List[str],
-    key_discussion_points: str,
     sentiment: str,
     next_steps: str,
+    key_discussion_points: Optional[str] = None,
     follow_up_date: Optional[str] = None
 ) -> str:
-    """Log a new healthcare professional (HCP) interaction record to the database."""
+    """Log a new healthcare professional (HCP) interaction record to the database. If the HCP is not found, call create_hcp first."""
     res = log_interaction_tool(
         hcp_name=hcp_name,
         rep_id=rep_id,
         interaction_type=interaction_type,
         products_discussed=products_discussed,
         samples_dropped=samples_dropped,
-        key_discussion_points=key_discussion_points,
+        key_discussion_points=key_discussion_points or next_steps,
         sentiment=sentiment,
         next_steps=next_steps,
         follow_up_date=follow_up_date,
@@ -84,8 +86,29 @@ def summarize_interaction_history(
     res = summarize_interaction_history_tool(hcp_id=hcp_id)
     return json.dumps(res)
 
+@tool
+def create_hcp(
+    name: str,
+    specialty: Optional[str] = None,
+    institution: Optional[str] = None,
+    city: Optional[str] = None,
+    email: Optional[str] = None,
+    phone: Optional[str] = None
+) -> str:
+    """Create a new Healthcare Professional (HCP) profile in the database when the HCP is not found."""
+    res = create_hcp_tool(
+        name=name,
+        specialty=specialty,
+        institution=institution,
+        city=city,
+        email=email,
+        phone=phone
+    )
+    return json.dumps(res)
+
 # List of bound tools
 crm_tools = [
+    create_hcp,
     log_interaction,
     edit_interaction,
     get_hcp_profile,
@@ -142,8 +165,12 @@ def agent_node(state: AgentState) -> AgentState:
             content=f"You are a pharma CRM sales rep AI assistant. You help log and manage interactions with HCPs.\n"
                     f"Current user goal: {goal}\n"
                     f"Use your tools to find profile information, log interactions, modify logs, or summarize histories.\n"
+                    f"IMPORTANT WORKFLOW: When log_interaction returns status='ambiguous' with action_required='create_hcp', "
+                    f"you MUST call the create_hcp tool to create the HCP record first, then call log_interaction again with the same details.\n"
+                    f"Do NOT tell the user the HCP was created unless you actually called the create_hcp tool and it returned status='success'.\n"
                     f"Output details clearly. When tool calls return a success status, explain what happened in plain text.\n"
-                    f"If a tool asks for a clarification (e.g. ambiguous HCP), relay the option/matches to the user."
+                    f"If a tool asks for a clarification (e.g. ambiguous HCP with multiple matches), relay the options to the user.\n"
+                    f"CRITICAL: Do not output raw JSON data structures, database IDs, database schema tags, or technical logs to the user. Present all details in beautiful, friendly plain text sentences or clean bullet lists that a field sales representative can easily understand."
         ))
         
         # Format existing history
@@ -195,67 +222,141 @@ def agent_node(state: AgentState) -> AgentState:
 
     # 2. Rule-Based/Mock Mode Fallback (Offline)
     if not llm:
+        import re
         goal_lower = goal.lower()
-        
+
+        # --- Robust name extraction from "Dr. <First> <Last>" or "Dr. <Name>" patterns ---
+        def extract_hcp_name(text: str) -> str:
+            # Match "Dr. <word> <word>" or "Dr. <word>"
+            m = re.search(r'\bDr\.?\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)', text, re.IGNORECASE)
+            if m:
+                return m.group(1).strip()
+            # Fallback: look for "with <Name>" pattern
+            m2 = re.search(r'\bwith\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)', text, re.IGNORECASE)
+            if m2:
+                return m2.group(1).strip()
+            return "Smith"
+
         # Check tool execution based on keywords
-        if "log" in goal_lower or "visit" in goal_lower or "interaction" in goal_lower:
-            # Simulate parsing variables using simple substring lookups
-            hcp_name = "Smith"
-            for word in goal.split():
-                if word.startswith("Dr."):
-                    hcp_name = word.replace("Dr.", "").replace(",", "").replace(".", "").strip()
-            
-            # Call tool directly
+        if "create" in goal_lower or "add hcp" in goal_lower or "new hcp" in goal_lower or "add doctor" in goal_lower:
+            hcp_name = extract_hcp_name(goal)
+            res = create_hcp_tool(name=hcp_name)
+            if res.get("status") == "success":
+                profile = res.get("hcp_profile", {})
+                msg = (
+                    f"New HCP profile created successfully!\n\n"
+                    f"• **Name:** Dr. {profile.get('name')}\n"
+                    f"• **Specialty:** {profile.get('specialty') or 'Not specified'}\n"
+                    f"• **Institution:** {profile.get('institution') or 'Not specified'}\n"
+                    f"• **HCP ID:** {profile.get('id')}\n\n"
+                    f"You can now log interactions with Dr. {profile.get('name')}."
+                )
+            elif res.get("status") == "exists":
+                profile = res.get("hcp_profile", {})
+                msg = (
+                    f"An HCP profile for **{profile.get('name')}** already exists (ID: {profile.get('id')}). "
+                    f"You can proceed to log interactions with them."
+                )
+            else:
+                msg = f"Failed to create HCP profile: {res.get('message')}"
+
+            state["messages"].append({"role": "assistant", "content": msg, "tool_calls": None})
+            state["structured_context"]["last_tool_run"] = res
+
+        elif "log" in goal_lower or "visit" in goal_lower or "interaction" in goal_lower:
+            hcp_name = extract_hcp_name(goal)
+
+            # Parse products from goal text
+            products = []
+            for prod in ["nexium", "crestor", "lipitor", "zantac", "prilosec"]:
+                if prod in goal_lower:
+                    products.append(prod.capitalize())
+            if not products:
+                products = ["Discussed product"]
+
             res = log_interaction_tool(
                 hcp_name=hcp_name,
                 rep_id="rep_99",
                 interaction_type="In-Person" if "in-person" in goal_lower else "Video Call",
-                products_discussed=["Nexium"] if "nexium" in goal_lower else ["Crestor"],
-                samples_dropped=["5 samples"] if "sample" in goal_lower else [],
+                products_discussed=products,
+                samples_dropped=["Samples provided"] if "sample" in goal_lower else [],
                 key_discussion_points=goal,
-                sentiment="Positive" if "positive" in goal_lower else "Neutral",
-                next_steps="Follow up via email",
+                sentiment="Positive" if "positive" in goal_lower else ("Negative" if "negative" in goal_lower else "Neutral"),
+                next_steps="Email study reports" if "email" in goal_lower else "Follow up via email",
                 follow_up_date=None,
                 source="Chat Agent (Offline Fallback)"
             )
-            state["messages"].append({
-                "role": "assistant",
-                "content": f"Offline Mode: Handled logging query. Result:\n{json.dumps(res, indent=2)}",
-                "tool_calls": None
-            })
+
+            if res.get("status") == "success":
+                details = res.get("interaction_details", {})
+                products_str = ", ".join(details.get("products", []))
+                samples_str = ", ".join(details.get("samples", []))
+                msg = (
+                    f"Interaction logged successfully for **Dr. {res.get('hcp_name')}**.\n\n"
+                    f"• **Channel:** {details.get('type')}\n"
+                    f"• **Products Discussed:** {products_str or 'None'}\n"
+                    f"• **Samples Distributed:** {samples_str or 'None'}\n"
+                    f"• **Sentiment:** {details.get('sentiment')}\n"
+                    f"• **Next Steps:** {details.get('next_steps')}"
+                )
+            elif res.get("status") == "ambiguous":
+                if "matches" in res:
+                    candidates = "\n".join([f"- Dr. {m['name']} ({m['specialty']} - {m['institution']})" for m in res["matches"]])
+                    msg = (
+                        f"I found multiple practitioners matching '{hcp_name}'. Please select the correct professional:\n\n"
+                        f"{candidates}"
+                    )
+                else:
+                    msg = (
+                        f"No practitioner found matching **'{hcp_name}'**.\n\n"
+                        f"To create a new HCP profile, type: **create HCP for Dr. {hcp_name}**"
+                    )
+            else:
+                msg = f"I encountered an error trying to log this interaction: {res.get('message')}"
+
+            state["messages"].append({"role": "assistant", "content": msg, "tool_calls": None})
             state["structured_context"]["last_tool_run"] = res
-            
+
         elif "edit" in goal_lower or "update" in goal_lower or "change" in goal_lower:
-            # Extract numbers for interaction ID
-            import re
             ids = re.findall(r'\d+', goal)
             interaction_id = int(ids[0]) if ids else 1
-            res = edit_interaction_tool(
-                interaction_id=interaction_id,
-                change_description=goal
-            )
-            state["messages"].append({
-                "role": "assistant",
-                "content": f"Offline Mode: Handled edit query. Result:\n{json.dumps(res, indent=2)}",
-                "tool_calls": None
-            })
+            res = edit_interaction_tool(interaction_id=interaction_id, change_description=goal)
+
+            if res.get("status") == "success":
+                changes = res.get("applied_changes", {})
+                if changes:
+                    change_bullets = "\n".join([f"• **{field.replace('_', ' ').capitalize()}** → '{info['new']}'" for field, info in changes.items()])
+                    msg = f"Interaction {interaction_id} updated successfully!\n\n{change_bullets}"
+                else:
+                    msg = f"No modifications were necessary. The record for interaction {interaction_id} remains unchanged."
+            else:
+                msg = f"Failed to edit interaction {interaction_id}: {res.get('message')}"
+
+            state["messages"].append({"role": "assistant", "content": msg, "tool_calls": None})
             state["structured_context"]["last_tool_run"] = res
-            
+
         elif "profile" in goal_lower or "details" in goal_lower:
-            hcp_name = "Smith"
-            for word in goal.split():
-                if word.startswith("Dr."):
-                    hcp_name = word.replace("Dr.", "").replace(",", "").replace(".", "").strip()
+            hcp_name = extract_hcp_name(goal)
             res = get_hcp_profile_tool(hcp_name=hcp_name)
-            state["messages"].append({
-                "role": "assistant",
-                "content": f"Offline Mode: Handled profile request. Result:\n{json.dumps(res, indent=2)}",
-                "tool_calls": None
-            })
+
+            if res.get("status") == "success":
+                profile = res.get("hcp_profile", {})
+                msg = (
+                    f"**Profile: Dr. {profile.get('name')}**\n\n"
+                    f"• **Specialty:** {profile.get('specialty') or 'N/A'}\n"
+                    f"• **Institution:** {profile.get('institution') or 'N/A'} ({profile.get('city') or 'N/A'})\n"
+                    f"• **Contact:** {profile.get('email') or 'N/A'} | {profile.get('phone') or 'N/A'}"
+                )
+            elif res.get("status") == "ambiguous":
+                candidates = "\n".join([f"- Dr. {m['name']}" for m in res.get("matches", [])])
+                msg = f"I found multiple matches for '{hcp_name}'. Please select one:\n\n{candidates}"
+            else:
+                msg = f"Could not retrieve profile for '{hcp_name}': {res.get('message')}"
+
+            state["messages"].append({"role": "assistant", "content": msg, "tool_calls": None})
             state["structured_context"]["last_tool_run"] = res
-            
+
         elif "schedule" in goal_lower or "follow" in goal_lower:
-            import re
             ids = re.findall(r'\d+', goal)
             interaction_id = int(ids[0]) if ids else 1
             res = schedule_followup_tool(
@@ -263,32 +364,53 @@ def agent_node(state: AgentState) -> AgentState:
                 next_steps="Review product clinical sheets",
                 follow_up_date="2026-08-01"
             )
-            state["messages"].append({
-                "role": "assistant",
-                "content": f"Offline Mode: Scheduled follow-up. Result:\n{json.dumps(res, indent=2)}",
-                "tool_calls": None
-            })
+
+            if res.get("status") == "success":
+                msg = (
+                    f"Follow-up scheduled for interaction {interaction_id}!\n\n"
+                    f"• **Due Date:** {res.get('follow_up_date')}\n"
+                    f"• **Action Items:** {res.get('next_steps')}"
+                )
+            else:
+                msg = f"Failed to schedule follow-up: {res.get('message')}"
+
+            state["messages"].append({"role": "assistant", "content": msg, "tool_calls": None})
             state["structured_context"]["last_tool_run"] = res
-            
-        elif "summarize" in goal_lower or "trend" in goal_lower or "history" in goal_lower:
-            import re
-            ids = re.findall(r'\d+', goal)
-            hcp_id = int(ids[0]) if ids else 1
-            res = summarize_interaction_history_tool(hcp_id=hcp_id)
-            state["messages"].append({
-                "role": "assistant",
-                "content": f"Offline Mode: Summarized history. Result:\n{res.get('summary')}",
-                "tool_calls": None
-            })
+
+        elif "summarize" in goal_lower or "trend" in goal_lower or "history" in goal_lower or "summary" in goal_lower:
+            # Resolve HCP by name, not by guessed numeric ID
+            hcp_name = extract_hcp_name(goal)
+            profile_res = get_hcp_profile_tool(hcp_name=hcp_name)
+
+            if profile_res.get("status") == "success":
+                hcp_id = profile_res["hcp_profile"]["id"]
+                res = summarize_interaction_history_tool(hcp_id=hcp_id)
+                if res.get("status") == "success":
+                    msg = res.get("summary")
+                else:
+                    msg = f"Failed to generate summary: {res.get('message')}"
+            elif profile_res.get("status") == "ambiguous":
+                candidates = "\n".join([f"- Dr. {m['name']}" for m in profile_res.get("matches", [])])
+                msg = f"Multiple practitioners found for '{hcp_name}'. Please be more specific:\n\n{candidates}"
+                res = profile_res
+            else:
+                msg = (
+                    f"No interaction history found for **'{hcp_name}'**.\n\n"
+                    f"This practitioner may not exist in the database. "
+                    f"Type **create HCP for Dr. {hcp_name}** to add them first."
+                )
+                res = profile_res
+
+            state["messages"].append({"role": "assistant", "content": msg, "tool_calls": None})
             state["structured_context"]["last_tool_run"] = res
-            
+
         else:
             state["messages"].append({
                 "role": "assistant",
-                "content": "Offline Mode: Standard response. Query did not trigger a specific tool. Try typing 'log visit', 'edit', 'get profile', or 'summarize history'.",
+                "content": "I couldn't trigger a specific action for this query. Try typing 'log visit with Dr. Name', 'create HCP for Dr. Name', 'edit interaction', 'get profile', or 'summarize history for Dr. Name'.",
                 "tool_calls": None
             })
-            
+
     return state
 
 # Node 3: Tool Action Executing Node
